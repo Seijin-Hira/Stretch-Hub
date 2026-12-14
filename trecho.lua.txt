@@ -1,0 +1,1130 @@
+--//=====================================================================
+--//  SERVICES
+--//=====================================================================
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local Workspace         = game:GetService("Workspace")
+local TweenService      = game:GetService("TweenService")
+local StarterGui        = game:GetService("StarterGui")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera      = Workspace.CurrentCamera
+
+--//=====================================================================
+--//  CONFIG
+--//=====================================================================
+local Config = {
+    -- Aimbot
+    Enabled      = true,
+    SilentAim    = false,
+    RageBot      = false,
+    Legit        = true,
+    FOV          = 150,
+    Smoothness   = 0.15,
+    TeamCheck    = true,
+    WallCheck    = true,
+    ShowFOV      = true,
+    Keybind      = Enum.KeyCode.E,
+
+    -- ESP
+    ESP          = false,
+    ESPBox       = true,
+    ESPName      = true,
+    ESPHealth    = true,
+    ESPDistance  = true,
+    ESPTracer    = false,
+    ESPTeamCheck = true,
+    ESPColor     = Color3.fromRGB(0, 200, 255),
+    ESPEnemyCol  = Color3.fromRGB(255, 70, 70),
+
+    -- Rage
+    RageFOV      = 400,
+    RageKeybind  = Enum.KeyCode.Q,
+
+    -- Legit
+    LegitFOV     = 120,
+    LegitSmooth  = 0.08,
+    LegitKeybind = Enum.KeyCode.E,
+}
+
+local State = {
+    Aiming       = false,
+    RageAiming   = false,
+    Minimized    = false,
+    SilentTarget = nil,
+    ESPCache     = {},
+}
+
+--//=====================================================================
+--//  CORE
+--//=====================================================================
+local function isTeamMate(player)
+    if not Config.TeamCheck then return false end
+    if not LocalPlayer.Team then return false end
+    return player.Team == LocalPlayer.Team
+end
+
+local function isESPMate(player)
+    if not Config.ESPTeamCheck then return false end
+    if not LocalPlayer.Team then return false end
+    return player.Team == LocalPlayer.Team
+end
+
+local function hasLineOfSight(character)
+    local head = character:FindFirstChild("Head")
+    if not head then return false end
+    local origin = Camera.CFrame.Position
+    local dir    = (head.Position - origin)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {LocalPlayer.Character, character}
+    return Workspace:Raycast(origin, dir, params) == nil
+end
+
+local function getCharacter(player)
+    local char = player.Character
+    if not char then return nil end
+    local head = char:FindFirstChild("Head")
+    local hrp  = char:FindFirstChild("HumanoidRootPart")
+    local hum  = char:FindFirstChildOfClass("Humanoid")
+    if not head or not hrp or not hum or hum.Health <= 0 then return nil end
+    return char, head, hum, hrp
+end
+
+-- fov universal — recebe raio como argumento
+local function getClosestTarget(fovRadius, teamCheck)
+    local closest, closestDist = nil, fovRadius or Config.FOV
+    local mousePos = UserInputService:GetMouseLocation()
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local sameTeam = teamCheck and isTeamMate(player) or false
+            if not sameTeam then
+                local char, head = getCharacter(player)
+                if char then
+                    if not Config.WallCheck or hasLineOfSight(char) then
+                        local screenPos, onScreen = Camera:WorldToViewportPoint(head.Position)
+                        if onScreen then
+                            local dist = (Vector2.new(screenPos.X, screenPos.Y) - Vector2.new(mousePos.X, mousePos.Y)).Magnitude
+                            if dist < closestDist then
+                                closestDist = dist
+                                closest = player
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return closest
+end
+
+--//=====================================================================
+--//  SILENT AIM (metamethod hook)
+--//=====================================================================
+local oldNamecall
+oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+    local method = getnamecallmethod()
+    if Config.SilentAim and Config.Enabled and State.SilentTarget then
+        local char, head = getCharacter(State.SilentTarget)
+        if char and head then
+            if method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" then
+                local args = {...}
+                args[1] = Ray.new(Camera.CFrame.Position, (head.Position - Camera.CFrame.Position).Unit * 1000)
+                return oldNamecall(self, table.unpack(args))
+            elseif method == "Raycast" then
+                local args = {...}
+                args[1] = Camera.CFrame.Position
+                args[2] = (head.Position - Camera.CFrame.Position).Unit * 1000
+                return oldNamecall(self, table.unpack(args))
+            end
+        end
+    end
+    return oldNamecall(self, ...)
+end)
+
+--//=====================================================================
+--//  UI SETUP
+--//=====================================================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "AimbotUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.Parent = game:GetService("CoreGui")
+
+--//---------------------------------------------------------------------
+--//  FOV CIRCLE
+--//---------------------------------------------------------------------
+local FOVCircle = Instance.new("Frame")
+FOVCircle.Size = UDim2.new(0, Config.FOV * 2, 0, Config.FOV * 2)
+FOVCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+FOVCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+FOVCircle.BackgroundTransparency = 1
+FOVCircle.Parent = ScreenGui
+
+local FOVCorner = Instance.new("UICorner")
+FOVCorner.CornerRadius = UDim.new(1, 0)
+FOVCorner.Parent = FOVCircle
+
+local FOVStroke = Instance.new("UIStroke")
+FOVStroke.Color = Color3.fromRGB(0, 200, 255)
+FOVStroke.Thickness = 1.5
+FOVStroke.Transparency = 0.3
+FOVStroke.Parent = FOVCircle
+
+--//---------------------------------------------------------------------
+--//  GRADIENT FRAME HELPER
+--//---------------------------------------------------------------------
+local function gradientStroke(instance, colors, thickness, speed, transparency)
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = thickness or 1.5
+    stroke.Transparency = transparency or 0
+    stroke.Parent = instance
+
+    local UIGradient = Instance.new("UIGradient")
+    UIGradient.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0.0, colors[1]),
+        ColorSequenceKeypoint.new(0.5, colors[2]),
+        ColorSequenceKeypoint.new(1.0, colors[1]),
+    })
+    UIGradient.Rotation = 0
+    UIGradient.Parent = stroke
+
+    -- rotação contínua
+    task.spawn(function()
+        local rot = 0
+        while stroke.Parent do
+            rot = (rot + (speed or 90) * task.wait()) % 360
+            if UIGradient then UIGradient.Rotation = rot end
+        end
+    end)
+
+    return stroke, UIGradient
+end
+
+--//=====================================================================
+--//  PAINEL PRINCIPAL
+--//=====================================================================
+local Main = Instance.new("Frame")
+Main.Name = "Panel"
+Main.Size = UDim2.new(0, 260, 0, 460)
+Main.Position = UDim2.new(0, -280, 0, 160)
+Main.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+Main.BorderSizePixel = 0
+Main.ClipsDescendants = true
+Main.Active = true
+Main.Parent = ScreenGui
+
+local MainCorner = Instance.new("UICorner")
+MainCorner.CornerRadius = UDim.new(0, 12)
+MainCorner.Parent = Main
+
+-- Borda gradiente azul→roxo→azul
+gradientStroke(Main, {Color3.fromRGB(0,170,255), Color3.fromRGB(155,70,255)}, 1.5, 60, 0.15)
+
+--// Header
+local Header = Instance.new("Frame")
+Header.Name = "Header"
+Header.Size = UDim2.new(1, 0, 0, 36)
+Header.BackgroundColor3 = Color3.fromRGB(28, 28, 36)
+Header.BorderSizePixel = 0
+Header.Parent = Main
+
+local HeaderCorner = Instance.new("UICorner")
+HeaderCorner.CornerRadius = UDim.new(0, 12)
+HeaderCorner.Parent = Header
+
+local HeaderFix = Instance.new("Frame")
+HeaderFix.Size = UDim2.new(1, 0, 0, 16)
+HeaderFix.Position = UDim2.new(0, 0, 1, -16)
+HeaderFix.BackgroundColor3 = Color3.fromRGB(28, 28, 36)
+HeaderFix.BorderSizePixel = 0
+HeaderFix.Parent = Header
+
+local TitleText = Instance.new("TextLabel")
+TitleText.Size = UDim2.new(1, -100, 1, 0)
+TitleText.Position = UDim2.new(0, 14, 0, 0)
+TitleText.BackgroundTransparency = 1
+TitleText.Text = "🎯  AIMBOT PANEL"
+TitleText.TextColor3 = Color3.fromRGB(255, 255, 255)
+TitleText.Font = Enum.Font.GothamBold
+TitleText.TextSize = 12
+TitleText.TextXAlignment = Enum.TextXAlignment.Left
+TitleText.Parent = Header
+
+-- Botão minimizar
+local MinBtn = Instance.new("TextButton")
+MinBtn.Size = UDim2.new(0, 24, 0, 24)
+MinBtn.Position = UDim2.new(1, -60, 0.5, -12)
+MinBtn.BackgroundColor3 = Color3.fromRGB(255, 180, 0)
+MinBtn.Text = "−"
+MinBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 18
+MinBtn.BorderSizePixel = 0
+MinBtn.AutoButtonColor = false
+MinBtn.Parent = Header
+
+local MinCorner = Instance.new("UICorner")
+MinCorner.CornerRadius = UDim.new(0, 6)
+MinCorner.Parent = MinBtn
+
+-- Botão fechar
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 24, 0, 24)
+CloseBtn.Position = UDim2.new(1, -32, 0.5, -12)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
+CloseBtn.Text = "×"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 18
+CloseBtn.BorderSizePixel = 0
+CloseBtn.AutoButtonColor = false
+CloseBtn.Parent = Header
+
+local CloseCorner = Instance.new("UICorner")
+CloseCorner.CornerRadius = UDim.new(0, 6)
+CloseCorner.Parent = CloseBtn
+
+--// Container de conteúdo
+local Content = Instance.new("Frame")
+Content.Name = "Content"
+Content.Size = UDim2.new(1, 0, 1, -36)
+Content.Position = UDim2.new(0, 0, 0, 36)
+Content.BackgroundTransparency = 1
+Content.Parent = Main
+
+local ScrollFrame = Instance.new("ScrollingFrame")
+ScrollFrame.Size = UDim2.new(1, -16, 1, -12)
+ScrollFrame.Position = UDim2.new(0, 8, 0, 6)
+ScrollFrame.BackgroundTransparency = 1
+ScrollFrame.BorderSizePixel = 0
+ScrollFrame.ScrollBarThickness = 3
+ScrollFrame.ScrollBarImageColor3 = Color3.fromRGB(0, 170, 255)
+ScrollFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+ScrollFrame.Parent = Content
+
+local ListLayout = Instance.new("UIListLayout")
+ListLayout.Padding = UDim.new(0, 6)
+ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+ListLayout.Parent = ScrollFrame
+
+local Padding = Instance.new("UIPadding")
+Padding.PaddingBottom = UDim.new(0, 8)
+Padding.PaddingTop = UDim.new(0, 4)
+Padding.PaddingLeft = UDim.new(0, 2)
+Padding.PaddingRight = UDim.new(0, 6)
+Padding.Parent = ScrollFrame
+
+--//=====================================================================
+--//  WIDGETS
+--//=====================================================================
+local function createSection(title)
+    local F = Instance.new("Frame")
+    F.Size = UDim2.new(1, 0, 0, 24)
+    F.BackgroundTransparency = 1
+    F.LayoutOrder = 1
+    F.Parent = ScrollFrame
+
+    local L = Instance.new("TextLabel")
+    L.Size = UDim2.new(1, -10, 1, 0)
+    L.Position = UDim2.new(0, 6, 0, 0)
+    L.BackgroundTransparency = 1
+    L.Text = "▼  " .. title
+    L.TextColor3 = Color3.fromRGB(0, 170, 255)
+    L.Font = Enum.Font.GothamBold
+    L.TextSize = 10
+    L.TextXAlignment = Enum.TextXAlignment.Left
+    L.Parent = F
+end
+
+local function createToggle(name, default, callback)
+    local Frame = Instance.new("Frame")
+    Frame.Size = UDim2.new(1, 0, 0, 30)
+    Frame.BackgroundColor3 = Color3.fromRGB(32, 32, 40)
+    Frame.BorderSizePixel = 0
+    Frame.LayoutOrder = 1
+    Frame.Parent = ScrollFrame
+
+    local Corner = Instance.new("UICorner")
+    Corner.CornerRadius = UDim.new(0, 6)
+    Corner.Parent = Frame
+
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(1, -64, 1, 0)
+    Label.Position = UDim2.new(0, 12, 0, 0)
+    Label.BackgroundTransparency = 1
+    Label.Text = name
+    Label.TextColor3 = Color3.fromRGB(225, 225, 225)
+    Label.Font = Enum.Font.Gotham
+    Label.TextSize = 11
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Frame
+
+    local Toggle = Instance.new("TextButton")
+    Toggle.Size = UDim2.new(0, 46, 0, 20)
+    Toggle.Position = UDim2.new(1, -54, 0.5, -10)
+    Toggle.BackgroundColor3 = default and Color3.fromRGB(0, 200, 100) or Color3.fromRGB(70, 70, 80)
+    Toggle.BorderSizePixel = 0
+    Toggle.Text = default and "ON" or "OFF"
+    Toggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+    Toggle.Font = Enum.Font.GothamBold
+    Toggle.TextSize = 9
+    Toggle.AutoButtonColor = false
+    Toggle.Parent = Frame
+
+    local TCorner = Instance.new("UICorner")
+    TCorner.CornerRadius = UDim.new(0, 5)
+    TCorner.Parent = Toggle
+
+    local state = default
+    Toggle.MouseButton1Click:Connect(function()
+        state = not state
+        TweenService:Create(Toggle, TweenInfo.new(0.15), {
+            BackgroundColor3 = state and Color3.fromRGB(0, 200, 100) or Color3.fromRGB(70, 70, 80)
+        }):Play()
+        Toggle.Text = state and "ON" or "OFF"
+        if callback then callback(state) end
+    end)
+end
+
+local function createSlider(name, min, max, default, callback)
+    local Frame = Instance.new("Frame")
+    Frame.Size = UDim2.new(1, 0, 0, 40)
+    Frame.BackgroundColor3 = Color3.fromRGB(32, 32, 40)
+    Frame.BorderSizePixel = 0
+    Frame.LayoutOrder = 1
+    Frame.Parent = ScrollFrame
+
+    local Corner = Instance.new("UICorner")
+    Corner.CornerRadius = UDim.new(0, 6)
+    Corner.Parent = Frame
+
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(1, -12, 0, 16)
+    Label.Position = UDim2.new(0, 10, 0, 4)
+    Label.BackgroundTransparency = 1
+    Label.Text = name .. ": " .. default
+    Label.TextColor3 = Color3.fromRGB(225, 225, 225)
+    Label.Font = Enum.Font.Gotham
+    Label.TextSize = 11
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Frame
+
+    local SliderBG = Instance.new("Frame")
+    SliderBG.Size = UDim2.new(1, -20, 0, 7)
+    SliderBG.Position = UDim2.new(0, 10, 0, 26)
+    SliderBG.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
+    SliderBG.BorderSizePixel = 0
+    SliderBG.Parent = Frame
+
+    local BGCorner = Instance.new("UICorner")
+    BGCorner.CornerRadius = UDim.new(0, 4)
+    BGCorner.Parent = SliderBG
+
+    local Fill = Instance.new("Frame")
+    Fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
+    Fill.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
+    Fill.BorderSizePixel = 0
+    Fill.Parent = SliderBG
+
+    local FillCorner = Instance.new("UICorner")
+    FillCorner.CornerRadius = UDim.new(0, 4)
+    FillCorner.Parent = Fill
+
+    local Knob = Instance.new("Frame")
+    Knob.Size = UDim2.new(0, 13, 0, 13)
+    Knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    Knob.Position = UDim2.new(1, 0, 0.5, 0)
+    Knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    Knob.BorderSizePixel = 0
+    Knob.Parent = Fill
+
+    local KnobCorner = Instance.new("UICorner")
+    KnobCorner.CornerRadius = UDim.new(1, 0)
+    KnobCorner.Parent = Knob
+
+    local dragging = false
+    local function update(input)
+        local pos = math.clamp((input.Position.X - SliderBG.AbsolutePosition.X) / SliderBG.AbsoluteSize.X, 0, 1)
+        local val = math.floor(min + (max - min) * pos)
+        Fill.Size = UDim2.new(pos, 0, 1, 0)
+        Label.Text = name .. ": " .. val
+        if callback then callback(val) end
+    end
+
+    SliderBG.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            update(input)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            update(input)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+--//---------------------------------------------------------------------
+--//  CONTEÚDO DO PAINEL
+--//---------------------------------------------------------------------
+createSection("AIMBOT")
+
+createToggle("Aimbot Enabled", Config.Enabled, function(v) Config.Enabled = v end)
+createToggle("Silent Aim",     Config.SilentAim, function(v) Config.SilentAim = v end)
+createToggle("Rage Mode",      Config.RageBot, function(v) Config.RageBot = v end)
+createToggle("Legit Mode",     Config.Legit, function(v) Config.Legit = v end)
+createToggle("Team Check",     Config.TeamCheck, function(v) Config.TeamCheck = v end)
+createToggle("Wall Check",     Config.WallCheck, function(v) Config.WallCheck = v end)
+createToggle("Mostrar FOV",    Config.ShowFOV, function(v) Config.ShowFOV = v end)
+
+createSlider("FOV Radius", 30, 500, Config.FOV, function(v)
+    Config.FOV = v
+    FOVCircle.Size = UDim2.new(0, v * 2, 0, v * 2)
+end)
+
+createSlider("Smoothness", 5, 50, math.floor(Config.Smoothness * 100), function(v)
+    Config.Smoothness = v / 100
+end)
+
+createSection("ESP")
+
+createToggle("ESP Enabled",   Config.ESP, true and nil or nil, function(v) Config.ESP = v end)
+-- (os toggles abaixo só se aplicam se ESP estiver ativo)
+createToggle("ESP Box",       Config.ESPBox, function(v) Config.ESPBox = v end)
+createToggle("ESP Name",      Config.ESPName, function(v) Config.ESPName = v end)
+createToggle("ESP Health",    Config.ESPHealth, function(v) Config.ESPHealth = v end)
+createToggle("ESP Distance",  Config.ESPDistance, function(v) Config.ESPDistance = v end)
+createToggle("ESP Tracer",    Config.ESPTracer, function(v) Config.ESPTracer = v end)
+createToggle("ESP TeamCheck", Config.ESPTeamCheck, function(v) Config.ESPTeamCheck = v end)
+
+createSection("RAGE / LEGIT")
+
+createSlider("Rage FOV",   50, 800, Config.RageFOV, function(v) Config.RageFOV = v end)
+createSlider("Legit FOV",  30, 400, Config.LegitFOV, function(v) Config.LegitFOV = v end)
+createSlider("Legit Smooth", 1, 30, math.floor(Config.LegitSmooth * 100), function(v) Config.LegitSmooth = v / 100 end)
+
+--//=====================================================================
+--//  PAINEL SECUNDÁRIO (stats / info)
+--//=====================================================================
+local Secondary = Instance.new("Frame")
+Secondary.Name = "Secondary"
+Secondary.Size = UDim2.new(0, 220, 0, 130)
+Secondary.Position = UDim2.new(0, 20, 0, 640)
+Secondary.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+Secondary.BorderSizePixel = 0
+Secondary.Active = true
+Secondary.Parent = ScreenGui
+
+local SecCorner = Instance.new("UICorner")
+SecCorner.CornerRadius = UDim.new(0, 12)
+SecCorner.Parent = Secondary
+
+gradientStroke(Secondary, {Color3.fromRGB(255,80,120), Color3.fromRGB(255,180,0)}, 1.5, 90, 0.15)
+
+local SecTitle = Instance.new("TextLabel")
+SecTitle.Size = UDim2.new(1, -20, 0, 22)
+SecTitle.Position = UDim2.new(0, 12, 0, 6)
+SecTitle.BackgroundTransparency = 1
+SecTitle.Text = "📊  STATUS"
+SecTitle.TextColor3 = Color3.fromRGB(255, 180, 0)
+SecTitle.Font = Enum.Font.GothamBold
+SecTitle.TextSize = 11
+SecTitle.TextXAlignment = Enum.TextXAlignment.Left
+SecTitle.Parent = Secondary
+
+local function makeStat(y, label, initial)
+    local L = Instance.new("TextLabel")
+    L.Size = UDim2.new(0.5, -12, 0, 18)
+    L.Position = UDim2.new(0, 12, 0, y)
+    L.BackgroundTransparency = 1
+    L.Text = label
+    L.TextColor3 = Color3.fromRGB(160, 160, 170)
+    L.Font = Enum.Font.Gotham
+    L.TextSize = 10
+    L.TextXAlignment = Enum.TextXAlignment.Left
+    L.Parent = Secondary
+
+    local V = Instance.new("TextLabel")
+    V.Size = UDim2.new(0.5, -12, 0, 18)
+    V.Position = UDim2.new(0.5, 0, 0, y)
+    V.BackgroundTransparency = 1
+    V.Text = initial
+    V.TextColor3 = Color3.fromRGB(255, 255, 255)
+    V.Font = Enum.Font.GothamBold
+    V.TextSize = 10
+    V.TextXAlignment = Enum.TextXAlignment.Right
+    V.Parent = Secondary
+
+    return V
+end
+
+local PingLabel      = makeStat(34,  "Ping",       "0 ms")
+local FPSLabel       = makeStat(56,  "FPS",        "60")
+local TargetLabel    = makeStat(78,  "Target",     "none")
+local ModeLabel      = makeStat(100, "Mode",       "Legit")
+
+--//=====================================================================
+--//  MINIMIZADO: retângulo com gradiente vermelha + avatar + ping + MS
+--//=====================================================================
+local MiniBar = Instance.new("Frame")
+MiniBar.Name = "MiniBar"
+MiniBar.Size = UDim2.new(0, 220, 0, 60)
+MiniBar.Position = UDim2.new(0, 20, 0, 160)
+MiniBar.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+MiniBar.BorderSizePixel = 0
+MiniBar.Visible = false
+MiniBar.Active = true
+MiniBar.Parent = ScreenGui
+
+local MiniCorner = Instance.new("UICorner")
+MiniCorner.CornerRadius = UDim.new(0, 30)  -- retângulo arredondado (pill)
+MiniCorner.Parent = MiniBar
+
+-- Gradiente vermelha envolta (rotativa)
+local MiniStroke = Instance.new("UIStroke")
+MiniStroke.Thickness = 2.5
+MiniStroke.Transparency = 0
+MiniStroke.Parent = MiniBar
+
+local MiniGradient = Instance.new("UIGradient")
+MiniGradient.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0.0, Color3.fromRGB(255, 0, 60)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 140, 0)),
+    ColorSequenceKeypoint.new(1.0, Color3.fromRGB(255, 0, 60)),
+})
+MiniGradient.Rotation = 0
+MiniGradient.Parent = MiniStroke
+
+task.spawn(function()
+    local rot = 0
+    while MiniStroke.Parent do
+        rot = (rot + 120 * task.wait()) % 360
+        MiniGradient.Rotation = rot
+    end
+end)
+
+-- Avatar
+local Avatar = Instance.new("ImageLabel")
+Avatar.Size = UDim2.new(0, 40, 0, 40)
+Avatar.Position = UDim2.new(0, 12, 0.5, -20)
+Avatar.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+Avatar.BorderSizePixel = 0
+Avatar.Image = "rbxthumb://type=AvatarHeadShot&id=" .. LocalPlayer.UserId .. "&w=150&h=150"
+Avatar.Parent = MiniBar
+
+local AvatarCorner = Instance.new("UICorner")
+AvatarCorner.CornerRadius = UDim.new(1, 0)
+AvatarCorner.Parent = Avatar
+
+local AvatarStroke = Instance.new("UIStroke")
+AvatarStroke.Thickness = 2
+AvatarStroke.Color = Color3.fromRGB(255, 0, 60)
+AvatarStroke.Parent = Avatar
+
+-- Nome
+local MiniName = Instance.new("TextLabel")
+MiniName.Size = UDim2.new(1, -120, 0, 16)
+MiniName.Position = UDim2.new(0, 60, 0, 10)
+MiniName.BackgroundTransparency = 1
+MiniName.Text = LocalPlayer.DisplayName
+MiniName.TextColor3 = Color3.fromRGB(255, 255, 255)
+MiniName.Font = Enum.Font.GothamBold
+MiniName.TextSize = 12
+MiniName.TextXAlignment = Enum.TextXAlignment.Left
+MiniName.TextTruncate = Enum.TextTruncate.AtEnd
+MiniName.Parent = MiniBar
+
+-- Ping + MS
+local MiniInfo = Instance.new("TextLabel")
+MiniInfo.Size = UDim2.new(1, -120, 0, 16)
+MiniInfo.Position = UDim2.new(0, 60, 0, 28)
+MiniInfo.BackgroundTransparency = 1
+MiniInfo.Text = "Ping: -- ms  |  -- fps"
+MiniInfo.TextColor3 = Color3.fromRGB(255, 140, 0)
+MiniInfo.Font = Enum.Font.Gotham
+MiniInfo.TextSize = 10
+MiniInfo.TextXAlignment = Enum.TextXAlignment.Left
+MiniInfo.Parent = MiniBar
+
+-- Botão expandir (ícone +)
+local ExpandBtn = Instance.new("TextButton")
+ExpandBtn.Size = UDim2.new(0, 26, 0, 26)
+ExpandBtn.Position = UDim2.new(1, -34, 0, 6)
+ExpandBtn.BackgroundColor3 = Color3.fromRGB(255, 180, 0)
+ExpandBtn.Text = "+"
+ExpandBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+ExpandBtn.Font = Enum.Font.GothamBold
+ExpandBtn.TextSize = 18
+ExpandBtn.BorderSizePixel = 0
+ExpandBtn.AutoButtonColor = false
+ExpandBtn.Parent = MiniBar
+
+local ExpandCorner = Instance.new("UICorner")
+ExpandCorner.CornerRadius = UDim.new(0, 6)
+ExpandCorner.Parent = ExpandBtn
+
+-- Botão fechar
+local MiniClose = Instance.new("TextButton")
+MiniClose.Size = UDim2.new(0, 26, 0, 26)
+MiniClose.Position = UDim2.new(1, -34, 0, 32)
+MiniClose.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
+MiniClose.Text = "×"
+MiniClose.TextColor3 = Color3.fromRGB(255, 255, 255)
+MiniClose.Font = Enum.Font.GothamBold
+MiniClose.TextSize = 16
+MiniClose.BorderSizePixel = 0
+MiniClose.AutoButtonColor = false
+MiniClose.Parent = MiniBar
+
+local MiniCloseCorner = Instance.new("UICorner")
+MiniCloseCorner.CornerRadius = UDim.new(0, 6)
+MiniCloseCorner.Parent = MiniClose
+
+--//=====================================================================
+--//  DRAG SYSTEM
+--//=====================================================================
+local function makeDraggable(frame, dragArea)
+    local dragStart, startPos, dragging = nil, nil, false
+
+    dragArea.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+        end
+    end)
+
+    dragArea.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+makeDraggable(Main, Header)
+makeDraggable(Secondary, Secondary)
+makeDraggable(MiniBar, MiniBar)
+
+--//=====================================================================
+--//  MINIMIZAR / EXPANDIR
+--//=====================================================================
+local function minimizePanel()
+    if State.Minimized then return end
+    State.Minimized = true
+
+    -- guarda posição atual
+    local currentPos = Main.Position
+
+    -- tween: encolhe para pill
+    TweenService:Create(Main, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
+        Size = UDim2.new(0, 220, 0, 60),
+        Position = currentPos,
+    }):Play()
+
+    task.wait(0.28)
+    Main.Visible = false
+    Secondary.Visible = false
+
+    MiniBar.Position = currentPos
+    MiniBar.Visible = true
+    MiniBar.Size = UDim2.new(0, 0, 0, 0)  -- começa oculto
+    MiniBar.Position = UDim2.new(currentPos.X.Scale, currentPos.X.Offset, currentPos.Y.Scale, currentPos.Y.Offset)
+
+    -- animação de entrada do mini bar
+    TweenService:Create(MiniBar, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+        Size = UDim2.new(0, 220, 0, 60),
+    }):Play()
+
+    -- gradiente pulsa
+    MiniStroke.Thickness = 3
+    TweenService:Create(MiniStroke, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {
+        Thickness = 2,
+    }):Play()
+end
+
+local function expandPanel()
+    if not State.Minimized then return end
+    State.Minimized = false
+
+    local currentPos = MiniBar.Position
+
+    -- encolhe mini bar
+    TweenService:Create(MiniBar, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
+        Size = UDim2.new(0, 0, 0, 0),
+    }):Play()
+
+    task.wait(0.22)
+    MiniBar.Visible = false
+
+    -- expande painel principal
+    Main.Position = currentPos
+    Main.Size = UDim2.new(0, 0, 0, 0)
+    Main.Visible = true
+    Secondary.Visible = true
+    Secondary.Position = UDim2.new(
+        currentPos.X.Scale, currentPos.X.Offset,
+        currentPos.Y.Scale, currentPos.Y.Offset + 460 + 12
+    )
+
+    TweenService:Create(Main, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+        Size = UDim2.new(0, 260, 0, 460),
+    }):Play()
+end
+
+MinBtn.MouseButton1Click:Connect(minimizePanel)
+ExpandBtn.MouseButton1Click:Connect(expandPanel)
+
+--//=====================================================================
+--//  FECHAR
+--//=====================================================================
+local function closeAll()
+    TweenService:Create(Main, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
+        Position = UDim2.new(0, -320, Main.Position.Y.Scale, Main.Position.Y.Offset)
+    }):Play()
+    TweenService:Create(Secondary, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
+        Position = UDim2.new(0, -320, Secondary.Position.Y.Scale, Secondary.Position.Y.Offset)
+    }):Play()
+    TweenService:Create(MiniBar, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
+        Position = UDim2.new(0, -320, MiniBar.Position.Y.Scale, MiniBar.Position.Y.Offset)
+    }):Play()
+    task.wait(0.3)
+    ScreenGui:Destroy()
+end
+
+CloseBtn.MouseButton1Click:Connect(closeAll)
+MiniClose.MouseButton1Click:Connect(closeAll)
+
+--//=====================================================================
+--//  ANIMAÇÃO DE ENTRADA
+--//=====================================================================
+task.spawn(function()
+    -- painel principal
+    Main.Position = UDim2.new(0, -300, 0, 160)
+    TweenService:Create(Main, TweenInfo.new(0.55, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+        Position = UDim2.new(0, 20, 0, 160),
+    }):Play()
+
+    task.wait(0.15)
+
+    -- painel secundário
+    Secondary.Position = UDim2.new(0, -300, 0, 640)
+    TweenService:Create(Secondary, TweenInfo.new(0.55, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+        Position = UDim2.new(0, 20, 0, 640),
+    }):Play()
+end)
+
+--//=====================================================================
+--//  STATUS UPDATE (ping/fps)
+--//=====================================================================
+local fpsFrames, fpsLast = 0, tick()
+RunService.RenderStepped:Connect(function()
+    fpsFrames += 1
+    if tick() - fpsLast >= 1 then
+        local fps = fpsFrames
+        fpsFrames = 0
+        fpsLast = tick()
+
+        local ping = 0
+        pcall(function()
+            ping = math.floor(game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue())
+        end)
+
+        -- painel secundário
+        PingLabel.Text = ping .. " ms"
+        FPSLabel.Text  = tostring(fps)
+        ModeLabel.Text = Config.RageBot and "Rage" or (Config.SilentAim and "Silent" or (Config.Legit and "Legit" or "Off"))
+
+        -- mini bar
+        MiniInfo.Text = string.format("Ping: %d ms  |  %d fps", ping, fps)
+    end
+end)
+
+--=====================================================================
+--  ESP
+--=====================================================================
+local ESPFolder = Instance.new("Folder")
+ESPFolder.Name = "ESP"
+ESPFolder.Parent = Workspace
+
+local function createESP(player)
+    local char = player.Character
+    if not char then return nil end
+    local hrp  = char:FindFirstChild("HumanoidRootPart")
+    local hum  = char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum then return nil end
+
+    local folder = Instance.new("Folder")
+    folder.Name = "ESP_" .. player.Name
+    folder.Parent = ESPFolder
+
+    -- Box
+    local box = Instance.new("BoxHandleAdornment")
+    box.Name = "Box"
+    box.Size = Vector3.new(4, 5.5, 4)
+    box.Adornee = hrp
+    box.Color3 = Config.ESPColor
+    box.Transparency = 0.5
+    box.ZIndex = 5
+    box.AlwaysOnTop = true
+    box.Parent = folder
+
+    -- Health bar (barra lateral)
+    local health = Instance.new("Frame")
+    health.Name = "Health"
+    health.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+    health.BorderSizePixel = 0
+    health.Parent = ScreenGui
+
+    -- Name label
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Name = "Name"
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.Text = player.Name
+    nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    nameLabel.Font = Enum.Font.GothamBold
+    nameLabel.TextSize = 12
+    nameLabel.TextStrokeTransparency = 0
+    nameLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    nameLabel.Parent = ScreenGui
+
+    -- Distance
+    local distLabel = Instance.new("TextLabel")
+    distLabel.Name = "Distance"
+    distLabel.BackgroundTransparency = 1
+    distLabel.Text = "0m"
+    distLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    distLabel.Font = Enum.Font.GothamBold
+    distLabel.TextSize = 10
+    distLabel.TextStrokeTransparency = 0
+    distLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    distLabel.Parent = ScreenGui
+
+    -- Tracer
+    local tracer = Instance.new("Frame")
+    tracer.Name = "Tracer"
+    tracer.AnchorPoint = Vector2.new(0.5, 0)
+    tracer.BackgroundColor3 = Config.ESPColor
+    tracer.BorderSizePixel = 0
+    tracer.Parent = ScreenGui
+
+    State.ESPCache[player] = {
+        folder = folder,
+        box = box,
+        health = health,
+        name = nameLabel,
+        dist = distLabel,
+        tracer = tracer,
+        conn = nil,
+    }
+    return State.ESPCache[player]
+end
+
+local function removeESP(player)
+    local data = State.ESPCache[player]
+    if data then
+        for _, obj in pairs(data) do
+            if typeof(obj) == "Instance" then obj:Destroy() end
+        end
+        State.ESPCache[player] = nil
+    end
+end
+
+-- Setup ESP para todos os jogadores atuais
+for _, player in ipairs(Players:GetPlayers()) do
+    if player ~= LocalPlayer then
+        createESP(player)
+    end
+end
+
+Players.PlayerAdded:Connect(function(p)
+    if p ~= LocalPlayer then
+        p.CharacterAdded:Connect(function()
+            task.wait(0.5)
+            createESP(p)
+        end)
+        if p.Character then createESP(p) end
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(p)
+    removeESP(p)
+end)
+
+-- Loop de update de ESP
+RunService.RenderStepped:Connect(function()
+    for player, data in pairs(State.ESPCache) do
+        local char, head, hum, hrp = getCharacter(player)
+        local enabled = Config.ESP and char
+        local isEnemy = enabled and not isESPMate(player)
+
+        data.box.Visible         = enabled and Config.ESPBox
+        data.health.Visible      = enabled and Config.ESPHealth
+        data.name.Visible        = enabled and Config.ESPName
+        data.dist.Visible        = enabled and Config.ESPDistance
+        data.tracer.Visible      = enabled and Config.ESPTracer
+
+        if enabled and hrp then
+            local camPos = Camera.CFrame.Position
+            local screenPos, onScreen = Camera:WorldToViewportPoint(hrp.Position)
+            if not onScreen then
+                data.box.Transparency = 1
+                data.health.Visible = false
+                data.name.Visible = false
+                data.dist.Visible = false
+                data.tracer.Visible = false
+                continue
+            end
+
+            -- Cor por inimigo/aliado
+            local color = isEnemy and Config.ESPEnemyCol or Config.ESPColor
+            data.box.Color3 = color
+
+            -- Tamanho do box baseado na distância
+            local dist = (camPos - hrp.Position).Magnitude
+            local boxSize = math.clamp(6000 / dist, 40, 250)
+            data.box.Size = Vector3.new(
+                boxSize / 40 * 4,
+                boxSize / 40 * 5.5,
+                boxSize / 40 * 4
+            )
+
+            -- Name
+            if Config.ESPName then
+                data.name.Text = player.Name
+                data.name.Position = UDim2.new(0, screenPos.X, 0, screenPos.Y - boxSize / 2 - 18)
+                data.name.Size = UDim2.new(0, 200, 0, 16)
+                data.name.AnchorPoint = Vector2.new(0.5, 0.5)
+            end
+
+            -- Distance
+            if Config.ESPDistance then
+                data.dist.Text = string.format("%dm", math.floor(dist))
+                data.dist.Position = UDim2.new(0, screenPos.X, 0, screenPos.Y + boxSize / 2 + 10)
+                data.dist.Size = UDim2.new(0, 200, 0, 14)
+                data.dist.AnchorPoint = Vector2.new(0.5, 0.5)
+            end
+
+            -- Health bar
+            if Config.ESPHealth and hum then
+                local hp = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+                data.health.Size = UDim2.new(0, 3, 0, boxSize * hp)
+                data.health.Position = UDim2.new(0, screenPos.X - boxSize / 2 - 7, 0, screenPos.Y - boxSize / 2 + boxSize * (1 - hp) / 2)
+                data.health.AnchorPoint = Vector2.new(0.5, 0.5)
+                data.health.BackgroundColor3 = Color3.fromRGB(
+                    255 * (1 - hp),
+                    255 * hp,
+                    0
+                )
+            end
+
+            -- Tracer (do centro inferior para o alvo)
+            if Config.ESPTracer then
+                local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y)
+                local target = Vector2.new(screenPos.X, screenPos.Y)
+                local delta  = target - center
+                local length = delta.Magnitude
+                local angle  = math.deg(math.atan2(delta.Y, delta.X))
+
+                data.tracer.Size = UDim2.new(0, length, 0, 1)
+                data.tracer.Position = UDim2.new(0, center.X, 0, center.Y)
+                data.tracer.Rotation = angle
+                data.tracer.BackgroundColor3 = color
+            end
+        end
+    end
+end)
+
+--//=====================================================================
+--//  AIMBOT LOOP
+--//=====================================================================
+RunService.RenderStepped:Connect(function()
+    FOVCircle.Visible = Config.ShowFOV and Config.Enabled
+    FOVCircle.Size = UDim2.new(0, Config.FOV * 2, 0, Config.FOV * 2)
+
+    -- Silent Aim — atualiza alvo constantemente
+    if Config.SilentAim and Config.Enabled then
+        local fovRadius = Config.RageBot and Config.RageFOV or Config.FOV
+        State.SilentTarget = getClosestTarget(fovRadius, Config.TeamCheck)
+    else
+        State.SilentTarget = nil
+    end
+
+    -- Aimbot com câmera (Legit / Rage)
+    if Config.SilentAim then return end  -- silent não move câmera
+
+    local aiming = State.Aiming or State.RageAiming
+    if not Config.Enabled or not aiming then return end
+
+    local myChar = LocalPlayer.Character
+    if not myChar then return end
+    local myHum = myChar:FindFirstChildOfClass("Humanoid")
+    if not myHum or myHum.Health <= 0 then return end
+
+    local fovRadius = Config.RageBot and Config.RageFOV or Config.FOV
+    local smooth    = Config.RageBot and 1 or Config.Smoothness
+
+    local target = getClosestTarget(fovRadius, Config.TeamCheck)
+    if not target then return end
+
+    TargetLabel.Text = target.Name
+
+    local char, head = getCharacter(target)
+    if not char or not head then return end
+
+    local camPos = Camera.CFrame.Position
+    local dir    = (head.Position - camPos)
+    local aimCFrame = CFrame.new(camPos, camPos + dir)
+
+    if Config.RageBot then
+        Camera.CFrame = aimCFrame  -- snap instantâneo
+    else
+        Camera.CFrame = Camera.CFrame:Lerp(aimCFrame, smooth)
+    end
+end)
+
+--//=====================================================================
+--//  INPUT
+--//=====================================================================
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.UserInputType == Enum.UserInputType.MouseButton2 or input.KeyCode == Config.Keybind then
+        State.Aiming = true
+    end
+    if input.KeyCode == Config.RageKeybind then
+        State.RageAiming = true
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 or input.KeyCode == Config.Keybind then
+        State.Aiming = false
+    end
+    if input.KeyCode == Config.RageKeybind then
+        State.RageAiming = false
+    end
+end)
+
+--//=====================================================================
+--//  INIT MESSAGE
+--//=====================================================================
+print("[Aimbot UI] Carregado — painel + mini + ESP + Rage + Legit + Silent")
